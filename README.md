@@ -88,6 +88,10 @@ Go, using the Charm TUI stack described in the PRD: Bubble Tea v2, Bubbles, and 
 
 The README animation is recorded with [VHS](https://github.com/charmbracelet/vhs). Its [tape and fixture generator](tapes/README.md) run the normal application in an isolated temporary workspace.
 
+## Contributing — humans and AI tools welcome
+
+Trailmark itself was built with AI assistance, and contributions made that way are welcome here. Point your coding agent — or yourself — at [AGENTS.md](AGENTS.md): it has the map of the repo, how to build and verify, and the few rules that aren't obvious from the code. Contributions are judged on the change itself: specs respected, `make check` green. For anything bigger than a small fix, an issue first saves everyone time; [CONTRIBUTING.md](CONTRIBUTING.md) walks through the loop.
+
 ## License
 
 [MIT](LICENSE).
