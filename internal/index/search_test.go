@@ -98,6 +98,64 @@ func TestScopedSearchRankingConversationBeforeRepetitiveTool(t *testing.T) {
 	}
 }
 
+// TestScopedSearchSnippetsWithoutRequery checks that retained groups
+// keep exact counts, bm25-ordered hits, and highlighted snippets when
+// the snippets are taken from the window's hits rather than re-queried.
+func TestScopedSearchSnippetsWithoutRequery(t *testing.T) {
+	ctx := context.Background()
+	ix := openTestIndex(t)
+	busy := searchSession("/logs/busy.jsonl", "Busy session", []model.Message{
+		msg(1, "user", "message", "please upload the report"),
+		msg(2, "assistant", "message", "the upload finished"),
+		msg(3, "tool", "tool_output", "upload ok"),
+		msg(4, "user", "message", "retry the upload now"),
+		msg(5, "assistant", "message", "upload retried"),
+	})
+	short := searchSession("/logs/short.jsonl", "Short session", []model.Message{
+		msg(1, "user", "message", "upload the logs"),
+	})
+	for _, s := range []*model.Session{busy, short} {
+		if err := ix.Upsert(ctx, s, 100, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups, err := ix.SearchContentScoped(ctx, "upload", []string{busy.SourcePath, short.SourcePath}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 2 {
+		t.Fatalf("groups = %d, want 2", len(groups))
+	}
+	wantCount := map[string]int{busy.SourcePath: 5, short.SourcePath: 1}
+	for _, g := range groups {
+		want, ok := wantCount[g.Row.SourcePath]
+		if !ok {
+			t.Fatalf("unexpected group %q", g.Row.SourcePath)
+		}
+		if g.Count != want {
+			t.Errorf("%s count = %d, want %d", g.Row.SourcePath, g.Count, want)
+		}
+		wantHits := 3
+		if want < wantHits {
+			wantHits = want
+		}
+		if len(g.Hits) != wantHits {
+			t.Fatalf("%s hits = %d, want %d", g.Row.SourcePath, len(g.Hits), wantHits)
+		}
+		for i, h := range g.Hits {
+			if h.SourcePath != g.Row.SourcePath {
+				t.Errorf("hit %d path = %q, want %q", i, h.SourcePath, g.Row.SourcePath)
+			}
+			if !strings.Contains(h.Snippet, "[upload]") {
+				t.Errorf("%s hit %d snippet = %q, want the match highlighted", g.Row.SourcePath, i, h.Snippet)
+			}
+			if i > 0 && h.Rank < g.Hits[i-1].Rank {
+				t.Errorf("%s hits not in bm25 order at %d", g.Row.SourcePath, i)
+			}
+		}
+	}
+}
+
 func TestBuildMatchEscapesAndPhrases(t *testing.T) {
 	if got := index.BuildMatch(`upload "retry helper" a"b`); !strings.Contains(got, `"retry helper"`) {
 		t.Errorf("match = %q, want the quoted phrase preserved", got)

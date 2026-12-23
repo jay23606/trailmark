@@ -160,6 +160,10 @@ func (ix *Index) SearchContentScoped(ctx context.Context, query string, paths []
 		convCount int
 	}
 	byPath := map[string]*groupData{}
+	// rowidsByPath holds the FTS rowid of each retained window hit, in
+	// the same order as the group's Hits, so snippets can be fetched by
+	// rowid instead of re-running the full match.
+	rowidsByPath := map[string][]int64{}
 	var order []*groupData
 	get := func(path string) *groupData {
 		g, ok := byPath[path]
@@ -205,20 +209,22 @@ func (ix *Index) SearchContentScoped(ctx context.Context, query string, paths []
 		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		hitRows, err := ix.db.QueryContext(ctx, `SELECT source_path, seq, kind, bm25(messages_fts) FROM messages_fts
+		hitRows, err := ix.db.QueryContext(ctx, `SELECT rowid, source_path, seq, kind, bm25(messages_fts) FROM messages_fts
 			WHERE messages_fts MATCH ? AND source_path IN (`+placeholders+`) ORDER BY bm25(messages_fts) LIMIT 5000`, countArgs...)
 		if err != nil {
 			return nil, fmt.Errorf("scoped content search hits: %w", err)
 		}
 		for hitRows.Next() {
+			var rowid int64
 			var h SearchHit
-			if err := hitRows.Scan(&h.SourcePath, &h.Seq, &h.Kind, &h.Rank); err != nil {
+			if err := hitRows.Scan(&rowid, &h.SourcePath, &h.Seq, &h.Kind, &h.Rank); err != nil {
 				hitRows.Close()
 				return nil, fmt.Errorf("scan scoped hit: %w", err)
 			}
 			g := get(h.SourcePath)
 			if len(g.group.Hits) < 3 {
 				g.group.Hits = append(g.group.Hits, h)
+				rowidsByPath[h.SourcePath] = append(rowidsByPath[h.SourcePath], rowid)
 			}
 			if !g.hasBest || h.Rank < g.best {
 				g.best, g.hasBest = h.Rank, true
@@ -267,9 +273,9 @@ func (ix *Index) SearchContentScoped(ctx context.Context, query string, paths []
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
-	// Retained groups get their exact top hits with snippets in
-	// one query per group. Groups outside the global relevance
-	// window keep their exact counts and rank after window groups.
+	// Retained groups get their exact top hits with snippets. Snippets
+	// come from the window's hits when possible. Groups outside the global
+	// relevance window keep their exact counts and rank after window groups.
 	for gi := range out {
 		path := out[gi].Row.SourcePath
 		if path == "" && len(out[gi].Hits) > 0 {
@@ -278,6 +284,25 @@ func (ix *Index) SearchContentScoped(ctx context.Context, query string, paths []
 		if path == "" {
 			continue
 		}
+		// When the window already holds every hit this group needs (its
+		// top min(3, Count) by bm25), only snippets are missing: fetch
+		// them by rowid instead of re-running the full match.
+		need := 3
+		if out[gi].Count < need {
+			need = out[gi].Count
+		}
+		if ids := rowidsByPath[path]; len(out[gi].Hits) >= need && len(ids) == len(out[gi].Hits) {
+			for i := range out[gi].Hits {
+				snip, err := ix.snippetByRowID(ctx, match, ids[i])
+				if err != nil {
+					return nil, err
+				}
+				out[gi].Hits[i].Snippet = snip
+			}
+			continue
+		}
+		// Fallback: the window was truncated before this group's top
+		// hits, so ask for them directly.
 		rows, err := ix.db.QueryContext(ctx, `SELECT seq, kind, snippet(messages_fts, 0, '[', ']', '…', 12), bm25(messages_fts)
 			FROM messages_fts WHERE messages_fts MATCH ? AND source_path = ? ORDER BY bm25(messages_fts) LIMIT 3`, match, path)
 		if err != nil {
@@ -302,6 +327,24 @@ func (ix *Index) SearchContentScoped(ctx context.Context, query string, paths []
 		}
 	}
 	return out, nil
+}
+
+// snippetByRowID returns the highlighted snippet for one FTS row. The
+// rowid constraint keeps the lookup to that row instead of every match.
+func (ix *Index) snippetByRowID(ctx context.Context, match string, rowid int64) (string, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT snippet(messages_fts, 0, '[', ']', '…', 12)
+		FROM messages_fts WHERE messages_fts MATCH ? AND rowid = ?`, match, rowid)
+	if err != nil {
+		return "", fmt.Errorf("fetch group snippet: %w", err)
+	}
+	defer rows.Close()
+	var snip string
+	if rows.Next() {
+		if err := rows.Scan(&snip); err != nil {
+			return "", fmt.Errorf("scan group snippet: %w", err)
+		}
+	}
+	return snip, rows.Err()
 }
 
 // bucket coarsens a bm25 score so near-equal relevance compares equal.
