@@ -140,3 +140,35 @@ func TestInitialIndexingGeometryAndSanitization(t *testing.T) {
 		}
 	}
 }
+
+func TestInitialIndexingUsesLaunchProjectDefault(t *testing.T) {
+	newLaunchModel := func(launch string) *appModel {
+		m := newModel(context.Background(), dataDeps{}, func() tea.Msg { return nil }, launch, "/home/dev", nil)
+		m.width, m.height = 80, 24
+		m.noColor = true
+		return m
+	}
+
+	// First run: the launch directory has recorded sessions, so the default
+	// scope must be the current project, as on later launches.
+	m := newLaunchModel("/home/dev/repos/trailmark")
+	m.Update(scanDoneMsg{sessions: fixtureSessions()})
+	if m.initialIndexing || m.project != "current" {
+		t.Fatalf("first run project = %q, want %q", m.project, "current")
+	}
+
+	// A launch directory without recorded sessions keeps all projects.
+	m = newLaunchModel("/home/dev/repos/unrecorded")
+	m.Update(scanDoneMsg{sessions: fixtureSessions()})
+	if m.project != "" {
+		t.Fatalf("unrecorded launch project = %q, want all projects", m.project)
+	}
+
+	// A scope already chosen by the user is never overridden.
+	m = newLaunchModel("/home/dev/repos/trailmark")
+	m.project = "/home/dev/repos/music-lab"
+	m.Update(scanDoneMsg{sessions: fixtureSessions()})
+	if m.project != "/home/dev/repos/music-lab" {
+		t.Fatalf("user-chosen project overridden: %q", m.project)
+	}
+}

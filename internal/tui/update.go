@@ -59,6 +59,11 @@ func (m *appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scanFinished = true
 			m.initialIndexing = false
 			m.failedRoots = msg.failedRoots
+			// Choose the launch-project default before applySessions picks
+			// the automatic window, matching the empty-index branch. A scope
+			// the user already chose is kept by applyLaunchProjectDefault.
+			m.sessions = msg.sessions
+			m.applyLaunchProjectDefault()
 			m.applySessions(msg.sessions)
 			m.notice = ""
 			switch {
